@@ -3,7 +3,6 @@ import {
   View,
   Text,
   TextInput,
-  FlatList,
   StyleSheet,
   TouchableOpacity,
   StatusBar,
@@ -18,6 +17,7 @@ import SimpleClubCard from '../components/SimpleClubCard';
 import ThemeToggle from '../components/ThemeToggle';
 import { useTheme } from '../context/ThemeContext';
 import { LocationService } from '../services/LocationService';
+import { FirebaseService } from '../services/FirebaseService';
 
 type HomeScreenNavigationProp = NativeStackNavigationProp<RootStackParamList, 'ClubDetail'>;
 
@@ -25,52 +25,90 @@ export default function HomeScreen() {
   const navigation = useNavigation<HomeScreenNavigationProp>();
   const { theme } = useTheme();
   const [searchTerm, setSearchTerm] = useState('');
-  const [selectedTags, setSelectedTags] = useState<string[]>([]);
   const [comments, setComments] = useState(mockComments);
   const [queueUpdates, setQueueUpdates] = useState<Record<string, { level: 'lite' | 'middels' | 'mye', timestamp: Date }>>({});
   const [clubDistances, setClubDistances] = useState<Record<string, number>>({});
   const [nearbyClubs, setNearbyClubs] = useState<Set<string>>(new Set());
   const [locationPermissionAsked, setLocationPermissionAsked] = useState(false);
+  const [sortOption, setSortOption] = useState<'default' | 'distance' | 'queue'>('default');
 
   const locationService = LocationService.getInstance();
 
-  // Get unique tags from all clubs
-  const allTags = Array.from(new Set(bergenClubs.flatMap(club => club.tags)));
-
-  // Filter clubs based on search and tags
+  // Filter clubs based on search only (tag-filter fjernet)
   const filteredClubs = bergenClubs.filter(club => {
-    const matchesSearch = club.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-                         club.description?.toLowerCase().includes(searchTerm.toLowerCase()) ||
-                         club.tags.some(tag => tag.toLowerCase().includes(searchTerm.toLowerCase()));
-    
-    const matchesTags = selectedTags.length === 0 || 
-                       selectedTags.some(tag => club.tags.includes(tag));
-    
-    return matchesSearch && matchesTags;
+    const matchesSearch =
+      club.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
+      club.description?.toLowerCase().includes(searchTerm.toLowerCase()) ||
+      club.tags.some(tag => tag.toLowerCase().includes(searchTerm.toLowerCase()));
+    return matchesSearch;
   });
 
-  // Get latest mood data for each club
+  // Helpers for queue-levels must be defined before sorting
   const getLatestMoodData = (clubId: string) => {
     const clubReports = mockMoodReports.filter(report => report.clubId === clubId);
-    if (clubReports.length === 0) return {};
-    
-    const latest = clubReports.reduce((prev, current) => 
+    if (clubReports.length === 0) return {} as { rating?: number; queueLevel?: string };
+
+    const latest = clubReports.reduce((prev, current) =>
       prev.timestamp > current.timestamp ? prev : current
     );
-    
+
     return {
       rating: latest.overallRating,
-      queueLevel: latest.queueLevel
+      queueLevel: latest.queueLevel,
     };
   };
 
-  const toggleTag = (tag: string) => {
-    setSelectedTags(prev => 
-      prev.includes(tag) 
-        ? prev.filter(t => t !== tag)
-        : [...prev, tag]
-    );
+  const normalizeQueueLevel = (
+    level?: string
+  ): 'lite' | 'middels' | 'mye' => {
+    switch (level) {
+      case 'lite':
+      case 'none':
+      case 'short':
+        return 'lite';
+      case 'middels':
+      case 'medium':
+        return 'middels';
+      case 'mye':
+      case 'long':
+      case 'very-long':
+        return 'mye';
+      default:
+        return 'mye';
+    }
   };
+
+  const getEffectiveQueueLevel = (
+    clubId: string
+  ): 'lite' | 'middels' | 'mye' => {
+    const updated = queueUpdates[clubId]?.level;
+    if (updated) return updated;
+    const latestLevel = getLatestMoodData(clubId).queueLevel as string | undefined;
+    return normalizeQueueLevel(latestLevel);
+  };
+
+  // Sort filtered clubs by selected option
+  const sortedClubs = [...filteredClubs].sort((a, b) => {
+    if (sortOption === 'distance') {
+      const distanceA = clubDistances[a.id] ?? Number.POSITIVE_INFINITY;
+      const distanceB = clubDistances[b.id] ?? Number.POSITIVE_INFINITY;
+      if (distanceA !== distanceB) return distanceA - distanceB;
+    }
+
+    if (sortOption === 'queue') {
+      const queueOrder: Record<'lite' | 'middels' | 'mye', number> = { lite: 0, middels: 1, mye: 2 };
+      const qa = getEffectiveQueueLevel(a.id);
+      const qb = getEffectiveQueueLevel(b.id);
+      if (queueOrder[qa] !== queueOrder[qb]) return queueOrder[qa] - queueOrder[qb];
+    }
+
+    // Fallback: by name
+    return a.name.localeCompare(b.name);
+  });
+
+  // (Definisjoner flyttet opp slik at de er tilgjengelig for sortering)
+
+  // Tag-filter er fjernet
 
   // Initialize location service
   useEffect(() => {
@@ -92,6 +130,21 @@ export default function HomeScreen() {
     };
 
     initializeLocation();
+    
+    // Lytt til køoppdateringer fra Firestore
+    const unsubscribe = FirebaseService.onQueueUpdates((updates) => {
+      setQueueUpdates((prev) => {
+        const merged: typeof prev = { ...prev };
+        Object.values(updates).forEach((u) => {
+          merged[u.clubId] = { level: u.level, timestamp: new Date(u.timestamp) };
+        });
+        return merged;
+      });
+    });
+
+    return () => {
+      unsubscribe?.();
+    };
   }, []);
 
   const updateClubDistances = async () => {
@@ -126,30 +179,20 @@ export default function HomeScreen() {
     }));
     
     Alert.alert('Takk! 🎉', 'Køstatus oppdatert for alle andre brukere!');
+
+    // Lagre i Firestore
+    FirebaseService.saveQueueUpdate({
+      clubId,
+      level: queueLevel,
+      timestamp: Date.now(),
+    }).catch((e) => console.error('Failed to save queue update', e));
   };
 
   const handleClubPress = (clubId: string) => {
     navigation.navigate('ClubDetail', { clubId });
   };
 
-  const renderTagButton = ({ item: tag }: { item: string }) => (
-    <TouchableOpacity
-      style={[
-        styles.tagButton,
-        { backgroundColor: theme.colors.surfaceSecondary },
-        selectedTags.includes(tag) && { backgroundColor: theme.colors.primary }
-      ]}
-      onPress={() => toggleTag(tag)}
-    >
-      <Text style={[
-        styles.tagButtonText,
-        { color: theme.colors.text },
-        selectedTags.includes(tag) && { color: 'white' }
-      ]}>
-        {tag}
-      </Text>
-    </TouchableOpacity>
-  );
+  // Tag-filter er fjernet
 
   const renderClubCard = ({ item: club }: { item: typeof bergenClubs[0] }) => {
     const queueUpdate = queueUpdates[club.id];
@@ -251,35 +294,37 @@ export default function HomeScreen() {
         </View>
       </View>
 
-      {/* Filter Tags with Better Padding */}
-      <View style={[styles.filterSection, { backgroundColor: theme.colors.card, borderBottomColor: theme.colors.border }]}>
-        <View style={styles.filterContent}>
-          <Text style={[styles.filterLabel, { color: theme.colors.text }]}>Filter:</Text>
-          <FlatList
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            data={allTags}
-            keyExtractor={(item) => item}
-            renderItem={renderTagButton}
-            contentContainerStyle={styles.tagsContainer}
-          />
-          {selectedTags.length > 0 && (
-            <TouchableOpacity
-              style={styles.clearButton}
-              onPress={() => setSelectedTags([])}
-            >
-              <Text style={[styles.clearButtonText, { color: theme.colors.primary }]}>Fjern alle</Text>
-            </TouchableOpacity>
-          )}
+      {/* Tag-filter fjernet */}
+
+      {/* Sort Section - segmented control */}
+      <View style={[styles.sortSection, { backgroundColor: theme.colors.card }]}> 
+        <View style={[styles.segmentedControl, { borderColor: theme.colors.border, backgroundColor: theme.colors.surfaceSecondary || theme.colors.card }]}> 
+          {[
+            { key: 'default', label: 'Standard' },
+            { key: 'distance', label: 'Nær meg' },
+            { key: 'queue', label: 'Lite kø' },
+          ].map(option => {
+            const isActive = sortOption === (option.key as 'default' | 'distance' | 'queue');
+            return (
+              <TouchableOpacity
+                key={option.key}
+                style={[styles.segment, isActive && { backgroundColor: theme.colors.primary }]}
+                onPress={() => setSortOption(option.key as 'default' | 'distance' | 'queue')}
+                activeOpacity={0.85}
+              >
+                <Text style={[styles.segmentText, { color: isActive ? '#fff' : theme.colors.text }]}>
+                  {option.label}
+                </Text>
+              </TouchableOpacity>
+            );
+          })}
         </View>
       </View>
 
       {/* Stats Header with More Space */}
       <View style={[styles.statsHeader, { backgroundColor: theme.colors.card }]}>
         <View style={styles.statsContent}>
-          <Text style={[styles.statsTitle, { color: theme.colors.text }]}>
-            Klubber i Bergen ({filteredClubs.length})
-          </Text>
+          <Text style={[styles.statsTitle, { color: theme.colors.text }]}>Klubber i Bergen ({sortedClubs.length})</Text>
           <View style={styles.liveIndicator}>
             <View style={[styles.liveDot, { backgroundColor: theme.colors.success }]} />
             <Text style={[styles.liveText, { color: theme.colors.textSecondary }]}>Oppdatert i sanntid</Text>
@@ -288,7 +333,7 @@ export default function HomeScreen() {
       </View>
 
       {/* Club List with Better Spacing */}
-      {filteredClubs.length === 0 ? (
+      {sortedClubs.length === 0 ? (
         <View style={styles.emptyState}>
           <Text style={styles.emptyEmoji}>🔍</Text>
           <Text style={[styles.emptyTitle, { color: theme.colors.text }]}>Ingen klubber funnet</Text>
@@ -296,7 +341,7 @@ export default function HomeScreen() {
         </View>
       ) : (
         <View style={styles.clubList}>
-          {filteredClubs.map((club) => renderClubCard({ item: club }))}
+          {sortedClubs.map((club) => renderClubCard({ item: club }))}
         </View>
       )}
     </ScrollView>
@@ -402,6 +447,48 @@ const styles = StyleSheet.create({
     fontSize: 15, // Larger
     fontWeight: '600',
   },
+  sortSection: {
+    paddingVertical: 16,
+    paddingHorizontal: 24,
+  },
+  sortContent: {
+    paddingBottom: 8,
+  },
+  sortLabel: {
+    fontSize: 14,
+    fontWeight: '600',
+    marginBottom: 10,
+  },
+  sortButtonsRow: {
+    flexDirection: 'row',
+    gap: 10,
+  },
+  sortButton: {
+    paddingVertical: 10,
+    paddingHorizontal: 14,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: 'transparent',
+  },
+  sortButtonText: {
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  segmentedControl: {
+    flexDirection: 'row',
+    borderWidth: 1,
+    borderRadius: 12,
+    overflow: 'hidden',
+  },
+  segment: {
+    flex: 1,
+    alignItems: 'center',
+    paddingVertical: 12,
+  },
+  segmentText: {
+    fontSize: 14,
+    fontWeight: '600',
+  },
   statsHeader: {
     paddingVertical: 20, // More padding
   },
@@ -457,15 +544,19 @@ const styles = StyleSheet.create({
   },
   statusLegend: {
     flexDirection: 'row',
-    justifyContent: 'space-around',
+    justifyContent: 'space-between',
     paddingVertical: 12,
     paddingHorizontal: 16,
     borderRadius: 12,
     marginTop: 16,
+    alignSelf: 'stretch',
+    width: '100%',
+    gap: 24,
   },
   statusItem: {
     alignItems: 'center',
     gap: 4,
+    marginHorizontal: 12,
   },
   statusEmoji: {
     fontSize: 18,

@@ -7,7 +7,9 @@
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
-    "permissions": ["LOCATION"],
+    "permissions": [
+      "LOCATION"
+    ],
     "newArchEnabled": true,
     "splash": {
       "image": "./assets/splash-icon.png",
@@ -18,7 +20,8 @@
       "supportsTablet": true,
       "infoPlist": {
         "NSLocationWhenInUseUsageDescription": "Appen trenger lokasjon for å sjekke hvilke barer du er i nærheten av, slik at du kan oppdatere køstatus."
-      }
+      },
+      "bundleIdentifier": "com.geirskeie1.clubadvicer"
     },
     "android": {
       "adaptiveIcon": {
@@ -32,6 +35,17 @@
     },
     "web": {
       "favicon": "./assets/favicon.png"
+    },
+    "extra": {
+      "firebase": {
+        "apiKey": "AIzaSyChgR9Mv2xiGMt2lnUV3cDj6Q2luyhglXY",
+        "authDomain": "clubadvisor-e7b9d.firebaseapp.com",
+        "projectId": "clubadvisor-e7b9d",
+        "storageBucket": "clubadvisor-e7b9d.firebasestorage.app",
+        "messagingSenderId": "983657609729",
+        "appId": "1:983657609729:web:42e25d264d809514c55e00",
+        "measurementId": "G-F17KSVZ2GH"
+      }
     }
   }
 }
