@@ -11,6 +11,7 @@ interface SimpleClubCardProps {
   canUpdate?: boolean;
   onQueueUpdate: (queueLevel: 'lite' | 'middels' | 'mye') => void;
   onClubPress: () => void;
+  votesTotal?: number;
 }
 
 export default function SimpleClubCard({ 
@@ -20,7 +21,8 @@ export default function SimpleClubCard({
   distance,
   canUpdate = false,
   onQueueUpdate, 
-  onClubPress 
+  onClubPress,
+  votesTotal
 }: SimpleClubCardProps) {
   const { theme } = useTheme();
 
@@ -142,7 +144,9 @@ export default function SimpleClubCard({
               {queueInfo.text}
             </Text>
             <Text style={[styles.queueTime, { color: theme.colors.textSecondary }]}>
-              {queueInfo.subText} {lastUpdated && `• ${getTimeAgo(lastUpdated)}`}
+              {queueInfo.subText}
+              {lastUpdated ? ` • ${getTimeAgo(lastUpdated)}` : ''}
+              {typeof votesTotal === 'number' ? ` • ${votesTotal} stemmer` : ''}
             </Text>
           </View>
         </View>

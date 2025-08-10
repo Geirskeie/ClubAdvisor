@@ -17,6 +17,7 @@ import SimpleClubCard from '../components/SimpleClubCard';
 import ThemeToggle from '../components/ThemeToggle';
 import { useTheme } from '../context/ThemeContext';
 import { LocationService } from '../services/LocationService';
+import { getOrCreateDeviceId } from '../services/DeviceService';
 import { FirebaseService } from '../services/FirebaseService';
 
 type HomeScreenNavigationProp = NativeStackNavigationProp<RootStackParamList, 'ClubDetail'>;
@@ -31,6 +32,7 @@ export default function HomeScreen() {
   const [nearbyClubs, setNearbyClubs] = useState<Set<string>>(new Set());
   const [locationPermissionAsked, setLocationPermissionAsked] = useState(false);
   const [sortOption, setSortOption] = useState<'default' | 'distance' | 'queue'>('default');
+  const [voteStats, setVoteStats] = useState<Record<string, { counts: { lite: number; middels: number; mye: number }; total: number; lastTimestamp?: number }>>({});
 
   const locationService = LocationService.getInstance();
 
@@ -111,6 +113,26 @@ export default function HomeScreen() {
   // Tag-filter er fjernet
 
   // Initialize location service
+  // Refresh queue updates and aggregated votes from Firestore
+  const refreshData = async () => {
+    try {
+      const [updates, stats] = await Promise.all([
+        FirebaseService.fetchQueueUpdates(),
+        FirebaseService.fetchRecentVotes(30),
+      ]);
+      setQueueUpdates(() => {
+        const merged: Record<string, { level: 'lite'|'middels'|'mye'; timestamp: Date }> = {} as any;
+        Object.values(updates).forEach((u) => {
+          merged[u.clubId] = { level: u.level, timestamp: new Date(u.timestamp) };
+        });
+        return merged;
+      });
+      setVoteStats(stats);
+    } catch (e) {
+      console.warn('refreshData failed', e);
+    }
+  };
+
   useEffect(() => {
     const initializeLocation = async () => {
       if (locationPermissionAsked) return;
@@ -131,19 +153,13 @@ export default function HomeScreen() {
 
     initializeLocation();
     
-    // Lytt til køoppdateringer fra Firestore
-    const unsubscribe = FirebaseService.onQueueUpdates((updates) => {
-      setQueueUpdates((prev) => {
-        const merged: typeof prev = { ...prev };
-        Object.values(updates).forEach((u) => {
-          merged[u.clubId] = { level: u.level, timestamp: new Date(u.timestamp) };
-        });
-        return merged;
-      });
-    });
+    // Første last
+    refreshData();
+    // Deretter hvert 2. minutt
+    const interval = setInterval(refreshData, 2 * 60 * 1000);
 
     return () => {
-      unsubscribe?.();
+      clearInterval(interval);
     };
   }, []);
 
@@ -177,15 +193,30 @@ export default function HomeScreen() {
         timestamp: new Date()
       }
     }));
-    
-    Alert.alert('Takk! 🎉', 'Køstatus oppdatert for alle andre brukere!');
 
     // Lagre i Firestore
     FirebaseService.saveQueueUpdate({
       clubId,
       level: queueLevel,
       timestamp: Date.now(),
-    }).catch((e) => console.error('Failed to save queue update', e));
+    })
+      .then(() => {
+        console.log('✅ Saved queue update to Firestore', { clubId, queueLevel });
+        Alert.alert('Takk! 🎉', 'Køstatus oppdatert for alle andre brukere!');
+        // Hent ferske data med en gang
+        refreshData();
+      })
+      .catch((e) => {
+        console.error('Failed to save queue update', e);
+        Alert.alert('Kunne ikke lagre', 'Sjekk nett og Firestore-regler.');
+      });
+
+    // I tillegg lagre stemme
+    getOrCreateDeviceId().then((deviceId) =>
+      FirebaseService.saveQueueVote({ clubId, level: queueLevel, deviceId })
+    ).catch((e) =>
+      console.error('Failed to save queue vote', e)
+    );
   };
 
   const handleClubPress = (clubId: string) => {
@@ -198,12 +229,29 @@ export default function HomeScreen() {
     const queueUpdate = queueUpdates[club.id];
     const distance = clubDistances[club.id];
     const canUpdate = nearbyClubs.has(club.id);
+    const votes = voteStats[club.id];
+    // Finn flertallsnivå fra stemmer
+    const majorityFromVotes = votes && votes.total > 0
+      ? (['lite','middels','mye']
+          .map(l => ({ l: l as 'lite'|'middels'|'mye', c: votes.counts[l as 'lite'|'middels'|'mye'] }))
+          .sort((a,b)=>b.c-a.c)[0].l)
+      : undefined;
+
+    // Bruk siste direkte oppdatering (queueUpdates) hvis den er nyere enn stemmene
+    const queueTs = queueUpdate?.timestamp?.getTime?.() ?? 0;
+    const votesTs = votes?.lastTimestamp ?? 0;
+    const recentCutoffMs = 20 * 60 * 1000; // 20 min
+    const now = Date.now();
+    const isQueueRecent = queueTs > 0 && (now - queueTs) <= recentCutoffMs;
+    const preferQueue = isQueueRecent || queueTs >= votesTs;
+    const aggregatedLevel = preferQueue ? queueUpdate?.level : (majorityFromVotes ?? queueUpdate?.level);
     
     return (
       <SimpleClubCard
         club={club}
-        currentQueueLevel={queueUpdate?.level}
-        lastUpdated={queueUpdate?.timestamp}
+        currentQueueLevel={aggregatedLevel}
+        lastUpdated={queueUpdate?.timestamp || (votes?.lastTimestamp ? new Date(votes.lastTimestamp) : undefined)}
+        votesTotal={votes?.total}
         distance={distance}
         canUpdate={canUpdate}
         onQueueUpdate={(queueLevel) => handleQueueUpdate(club.id, queueLevel)}
@@ -247,7 +295,7 @@ export default function HomeScreen() {
                 <Text style={styles.locationButtonText}>📍 Oppdater posisjon</Text>
               </TouchableOpacity>
               
-              {/* Testmodus fjernet */}
+              {/* Seed-knapp fjernet */}
             </View>
             
             {/* Debug Info */}
